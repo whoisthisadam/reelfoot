@@ -154,6 +154,7 @@ const S = (await ok("add_media", { source: SONG })).json.media_id;
   const c2 = (await ok("add_clip", { project_id: pid, media_id: V, src_in: 368, src_out: 371, speed: 0.5, layout: "fill" })).json.clip;
   const fx = await ok("add_effect", { project_id: pid, type: "flash", at: { media_id: V, src_t: 370.3 } });
   check(fx.json.warnings.some((w) => w.includes("clip_id")), "an anchor in two clips warns and suggests clip_id");
+  check(!("project_id" in fx.json.effect), "an effect doesn't store the tool's project_id argument");
   const fx2 = (await ok("add_effect", { project_id: pid, type: "flash", at: { media_id: V, src_t: 370.3, clip_id: c2.id } })).json.effect;
   check(Math.abs(fx2.reel_at - (c2.reel_start + 2.3 / 0.5)) < 0.01, `clip_id picks the second clip (reel ${fx2.reel_at})`);
   void c1;

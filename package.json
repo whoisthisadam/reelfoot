@@ -23,7 +23,8 @@
     "test:unit": "node --test test/unit/",
     "test:regression": "node test/regression.mjs",
     "test:e2e": "node test/e2e-bellingham.mjs",
-    "test:smoke": "node test/smoke-fresh-install.mjs"
+    "test:smoke": "node test/smoke-fresh-install.mjs",
+    "test:scenarios": "node test/scenarios.mjs"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",

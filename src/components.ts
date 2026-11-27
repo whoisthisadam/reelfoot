@@ -17,9 +17,19 @@ export const FONT_PATH = path.join(FONT_DIR, "Anton-Regular.ttf");
 
 type Progress = (msg: string, fraction?: number) => void;
 
+/**
+ * Folders searched for system programs. Apps started from the macOS Dock or Finder (such as Claude Desktop) don't get
+ * the shell's PATH, so Homebrew's and MacPorts' folders are added there explicitly.
+ */
+export function searchDirs(platform: NodeJS.Platform = process.platform, envPath = process.env.PATH || ""): string[] {
+  const dirs = envPath.split(platform === "win32" ? ";" : ":").filter(Boolean);
+  if (platform === "darwin") for (const d of ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"]) if (!dirs.includes(d)) dirs.push(d);
+  return dirs;
+}
+
 function onPath(name: string): string | null {
   if (NO_SYSTEM) return null;
-  const dirs = (process.env.PATH || "").split(path.delimiter);
+  const dirs = searchDirs();
   for (const d of dirs) {
     const p = path.join(d, name + EXE);
     try {
@@ -77,22 +87,27 @@ async function verify(file: string, sumsUrl: string | null, assetName: string): 
 
 // ---------- ffmpeg ----------
 
-function ffmpegSource(): { url: string; asset: string; sums: string | null; kind: "zip" | "tarxz" | "raw" } {
-  const arch = os.arch();
+/**
+ * Where to download ffmpeg from. Only builds with published checksums are used (BtbN for Windows and Linux).
+ * There is no such build for macOS, so on a Mac reelfoot never downloads ffmpeg and asks for Homebrew's instead.
+ */
+export function ffmpegSource(platform: NodeJS.Platform = process.platform, arch = os.arch()): { url: string; asset: string; sums: string; kind: "zip" | "tarxz" } {
   const btbn = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/";
-  if (process.platform === "win32") {
+  if (platform === "win32") {
     const asset = `ffmpeg-master-latest-${arch === "arm64" ? "winarm64" : "win64"}-gpl.zip`;
     return { url: btbn + asset, asset, sums: btbn + "checksums.sha256", kind: "zip" };
   }
-  if (process.platform === "linux") {
+  if (platform === "linux") {
     const asset = `ffmpeg-master-latest-${arch === "arm64" ? "linuxarm64" : "linux64"}-gpl.tar.xz`;
     return { url: btbn + asset, asset, sums: btbn + "checksums.sha256", kind: "tarxz" };
   }
-  if (process.platform === "darwin") {
-    const asset = `ffmpeg-darwin-${arch === "arm64" ? "arm64" : "x64"}`;
-    return { url: `https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/${asset}`, asset, sums: null, kind: "raw" };
-  }
-  throw new ReelError("unsupported_platform", `No ffmpeg download for ${process.platform}.`, "Install ffmpeg yourself and set REELFOOT_FFMPEG to its path.");
+  if (platform === "darwin")
+    throw new ReelError(
+      "ffmpeg_missing",
+      "ffmpeg isn't installed. On macOS reelfoot doesn't download it, because there is no macOS build with published checksums.",
+      "Install it with Homebrew: run `brew install ffmpeg` in Terminal, then restart the assistant app. Or set REELFOOT_FFMPEG to the path of an ffmpeg binary.",
+    );
+  throw new ReelError("unsupported_platform", `No ffmpeg download for ${platform}.`, "Install ffmpeg yourself and set REELFOOT_FFMPEG to its path.");
 }
 
 function findFile(dir: string, name: string): string | null {
@@ -114,19 +129,15 @@ async function installFfmpeg(progress?: Progress): Promise<string> {
     const archive = path.join(tmpDir, src.asset);
     await download(src.url, archive, progress, "ffmpeg");
     await verify(archive, src.sums, src.asset);
-    if (src.kind === "raw") {
-      fs.copyFileSync(archive, target);
-    } else {
-      progress?.("Unpacking ffmpeg");
-      const unpack = path.join(tmpDir, "x");
-      fs.mkdirSync(unpack);
-      // On Windows use the built-in bsdtar (handles zip); a GNU tar from Git may be first on PATH and reads "C:" as a host.
-      const tar = process.platform === "win32" ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
-      await runOk(tar, [src.kind === "zip" ? "-xf" : "-xJf", archive, "-C", unpack]);
-      const bin = findFile(unpack, "ffmpeg" + EXE);
-      if (!bin) throw new ReelError("install_failed", "ffmpeg was not found inside the downloaded archive.");
-      fs.copyFileSync(bin, target);
-    }
+    progress?.("Unpacking ffmpeg");
+    const unpack = path.join(tmpDir, "x");
+    fs.mkdirSync(unpack);
+    // On Windows use the built-in bsdtar (handles zip); a GNU tar from Git may be first on PATH and reads "C:" as a host.
+    const tar = process.platform === "win32" ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
+    await runOk(tar, [src.kind === "zip" ? "-xf" : "-xJf", archive, "-C", unpack]);
+    const bin = findFile(unpack, "ffmpeg" + EXE);
+    if (!bin) throw new ReelError("install_failed", "ffmpeg was not found inside the downloaded archive.");
+    fs.copyFileSync(bin, target);
     if (process.platform !== "win32") fs.chmodSync(target, 0o755);
     return target;
   } finally {
@@ -215,7 +226,11 @@ export async function status(): Promise<Record<string, unknown>[]> {
       source: f?.source ?? null,
       path: f?.path ?? null,
       version: f ? await version(f.path, name === "ffmpeg" ? ["-version"] : ["--version"]) : null,
-      note: f ? undefined : "Downloads automatically the first time it's needed.",
+      note: f
+        ? undefined
+        : name === "ffmpeg" && process.platform === "darwin"
+          ? "Not installed. On macOS install it with `brew install ffmpeg` (reelfoot doesn't download ffmpeg on a Mac), then restart the assistant app."
+          : "Downloads automatically the first time it's needed.",
     });
   }
   out.push({ component: "font (Anton, OFL)", installed: fs.existsSync(FONT_PATH), path: FONT_PATH });

@@ -193,3 +193,36 @@ test("reel times are whole frames", () => {
 test("contact-sheet sampling keeps real frame times", () => {
   assert.equal(sampleEvery(0.5), "select='isnan(prev_t)+gt(floor(t/0.5000+0.0001),floor(prev_t/0.5000+0.0001))'");
 });
+
+test("macOS: no unverified ffmpeg download; Homebrew folders are searched", async () => {
+  const { ffmpegSource, searchDirs } = await import("../../dist/components.js");
+  assert.throws(() => ffmpegSource("darwin", "arm64"), (e) => e.code === "ffmpeg_missing" && /brew install ffmpeg/.test(e.fix));
+  assert.match(ffmpegSource("win32", "x64").sums, /checksums\.sha256$/);
+  assert.match(ffmpegSource("linux", "arm64").asset, /linuxarm64/);
+  const mac = searchDirs("darwin", "/usr/bin:/bin");
+  assert.ok(mac.includes("/opt/homebrew/bin") && mac.includes("/usr/local/bin") && mac[0] === "/usr/bin");
+  assert.deepEqual(searchDirs("linux", "/usr/bin:/bin"), ["/usr/bin", "/bin"]);
+  assert.deepEqual(searchDirs("win32", "C:\a;C:\b"), ["C:\a", "C:\b"]);
+});
+
+test("drops: real ones are found where the music hits; flat songs and a song's start give none", async () => {
+  const { findDrops } = await import("../../dist/inspect.js");
+  const fps = 43;
+  const song = (shape) => { const n = Math.round(shape.length * fps); const db = new Float64Array(n); for (let i = 0; i < n; i++) db[i] = shape[Math.floor(i / fps)]; return db; };
+  const noFlux = (n) => new Float64Array(n);
+  const snap = (t) => ({ t, on_beat: false });
+  // silence for 1 s, then equally loud music: no drop (the start doesn't count)
+  const flat = song([-90, ...Array(40).fill(-9)]);
+  const a = findDrops(flat, noFlux(flat.length), fps, 41, snap);
+  assert.equal(a.has_drop, false);
+  assert.match(a.verdict, /no drop/);
+  // quiet build-up (playing, -24 dB) from 1 s to 20 s, then loud from 20 s: one drop at 20 s
+  const built = song([-90, ...Array(19).fill(-24), ...Array(20).fill(-8)]);
+  const b = findDrops(built, noFlux(built.length), fps, 40, snap);
+  assert.equal(b.has_drop, true);
+  assert.ok(Math.abs(b.drops[0].song_t - 20) < 0.1, JSON.stringify(b.drops));
+  assert.ok(b.drops[0].rise_db >= 14);
+  // a brief 1 s dip inside a flat song is not a drop
+  const dip = song([...Array(15).fill(-9), -20, ...Array(15).fill(-9)]);
+  assert.equal(findDrops(dip, noFlux(dip.length), fps, 31, snap).has_drop, false);
+});

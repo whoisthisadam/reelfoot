@@ -90,7 +90,7 @@ const Crop = z
     z.array(z.tuple([z.number(), z.number()])),
     z.object({ auto: z.enum(["ball", "person"]), near: z.any().optional() }),
   ])
-  .describe("Left edge x of the crop window in source pixels: a number, or keyframes [[t, x], ...] with t = seconds after src_in (source time). {auto} tracking is not available yet. Omit to centre.");
+  .describe("Left edge x of the crop window in source pixels: a number, or keyframes [[t, x], ...] with t = seconds of SOURCE time after src_in, also on slowed clips (on a clip at speed 0.5, t = 2 is 4 s into that clip in the reel). {auto} tracking is not available yet. Omit to centre.");
 
 // ---------- setup and media ----------
 
@@ -167,7 +167,7 @@ tool(
 tool(
   "analyze_music",
   "Analyze music",
-  "Tempo, beat grid, loudness over time and likely drops (song_t where the music gets much louder). Use a drop with set_music to land the key moment on it.",
+  "Tempo, beat grid, loudness over time, drops and accents. has_drop and verdict say in plain words whether the song has a real drop: a place where the music, already playing, gets at least 6 dB louder (a quiet build-up or breakdown, then a loud section). drops lists them with song_t and rise_db; land the key moment on one with set_music. Many songs have no drop (equally loud throughout); then drops is empty and accents lists the strongest hits on the beat. Landing on an accent is in time but gives no lift in energy, so tell the user the song has no drop and let them choose: keep it and land on an accent, or pick another song.",
   { media_id: z.string() },
   async (a) => asJob("analyze_music", async (ctx) => analyzeMusic(a.media_id, ctx)),
   true,
@@ -215,7 +215,9 @@ tool(
   {
     project_id: z.string(),
     media_id: z.string(),
-    align: z.union([z.object({ song_t: Time, at: Anchor }), z.object({ song_start: Time })]),
+    align: z
+      .union([z.object({ song_t: Time, at: Anchor }), z.object({ song_start: Time })])
+      .describe('Either {song_t, at}: song time song_t (e.g. a drop or accent from analyze_music) plays at `at`, e.g. {song_t: 156.31, at: {media_id: "m_…", src_t: "6:10.3"}}; or {song_start}: the song time that plays at reel 0, e.g. {song_start: 0}.'),
     volume: z.number().min(0).max(4).default(1),
     ducking: z.boolean().default(true),
     duck_db: z.number().min(-30).max(0).default(-8),
@@ -251,7 +253,8 @@ tool(
   { project_id: z.string(), type: z.enum(["flash", "zoom_punch"]), at: Anchor, duration: z.number().min(0.05).max(3).optional(), strength: z.number().min(0.1).max(3).optional() },
   async (a) => {
     const p = getProject(a.project_id);
-    const fx = addEffect(p, a);
+    const { project_id: _p, ...rest } = a;
+    const fx = addEffect(p, rest);
     const v = projectView(p);
     return json({ effect: (v.effects as { id: string }[]).find((x) => x.id === fx.id), warnings: v.warnings });
   },

@@ -32,7 +32,9 @@ You are the editor. reelfoot reports facts (frames, transcripts, beats, cuts) an
      - Short dissolves at replay boundaries can be missed, so check them with `look(every_s=0.1)`.
    - If the video has no commentary, `transcribe` says so in its `note`. Read the scoreboard with `look(region=…)` instead.
 3. **Confirm with the user** before editing if there's any doubt. Show them the frame and its timestamp.
-4. **Analyse the music.** Call `analyze_music(song)` and pick a drop (`drops[].song_t`). The biggest `rise_db` is usually the best one.
+4. **Analyse the music.** Call `analyze_music(song)` and read `has_drop` and `verdict`.
+   - **The song has a drop:** pick one from `drops[].song_t`. The biggest `rise_db` is usually the best one.
+   - **The song has no drop:** many songs are equally loud throughout. Tell the user before editing: landing the moment on an `accents[].song_t` hit is in time with the beat but gives no lift in energy. Let them choose between keeping the song and picking one with a quiet build-up or a breakdown before a loud section.
 5. **Build the reel.**
    - Call `create_project`, then `add_clip` for each shot in order. A proven structure:
      - **Hook (≈2 s):** the most striking image, often a replay of the skill, in slow motion.
@@ -75,6 +77,7 @@ You are the editor. reelfoot reports facts (frames, transcripts, beats, cuts) an
 - **Errors.** Errors come back as `{error: {code, message, fix}}`. Follow `fix`, or tell the user what it says.
   - `login_required`: offer to retry with `cookies_from_browser: "firefox"` once the user is signed in there.
   - `drm_protected`: ask the user for a local file.
+  - `ffmpeg_missing` (macOS): ask the user to run `brew install ffmpeg` and restart the assistant app.
 - **No progress bar.** Never add a progress bar or timeline tracker, and don't imitate one with text.
 - **Rights.** Remind the user, once, that they need the rights to the footage and music they post.
 
@@ -101,6 +104,7 @@ test/unit/        node:test checks of pure logic (run against dist/)
 test/regression.mjs       one scripted check per bug found by the agent tests, over MCP stdio, in a throwaway home
 test/e2e-bellingham.mjs   drives the real server over stdio and rebuilds a reference reel
 test/smoke-fresh-install.mjs   first-run downloads + link download + 1:1, in a throwaway home folder
+test/scenarios.mjs        replays saved real edits (test/scenarios/*.json), each with its own video and song, then renders and checks them
 docs/DESIGN.md    tool design and the reasons behind it
 ```
 
@@ -114,7 +118,10 @@ npm run test:unit        # fast, no media needed
 npm run test:regression  # ~2 min, needs the same media as e2e: one check per known bug
 npm run test:e2e         # needs REELFOOT_TEST_VIDEO and REELFOOT_TEST_SONG (or ../highlights.mp4, ../song.mp3); add -- --skip-transcribe to skip Whisper
 npm run test:smoke       # empty REELFOOT_HOME, system binaries ignored: checks first-run downloads, a link download and a 1:1 preview
+npm run test:scenarios   # needs the match videos (REELFOOT_SCENARIO_VIDEOS, default ../videos) and songs (REELFOOT_SCENARIO_MUSIC, default ../music)
 ```
+
+`test:scenarios` replays three saved edits that agents made from the tool descriptions alone. It runs no AI, so it costs no tokens. It checks that real edits still build and render: size, length, loudness, and that the drop is audible at the moment. It doesn't show whether an agent can work out how to use reelfoot. For that, run a native test: give an agent connected to reelfoot a video, a moment and a song, and nothing else.
 
 Always run `npm run build && npm run test:unit` before you finish. Run the e2e test when you change `render.ts`, `project.ts` or `media.ts`.
 

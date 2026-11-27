@@ -279,32 +279,99 @@ export async function analyzeMusic(media_id: string, ctx?: JobCtx): Promise<Reco
     for (let i = 0; i < per; i++) acc += db[s * per + i];
     secDb.push(acc / per);
   }
-  // drops: biggest rise of the next 2 s over the previous 4 s, refined to 0.1 s, snapped to the nearest beat
-  const meanDb = (a: number, b: number) => {
-    const i0 = Math.max(0, Math.floor(a * fps)), i1 = Math.min(n, Math.floor(b * fps));
-    let s = 0; for (let i = i0; i < i1; i++) s += db[i]; return i1 > i0 ? s / (i1 - i0) : -120;
+  const snap = (t: number) => {
+    const s = firstBeat + Math.round((t - firstBeat) / beatLen) * beatLen;
+    return Math.abs(s - t) < beatLen / 2 ? { t: s, on_beat: true } : { t, on_beat: false };
   };
-  const cands: { t: number; rise: number }[] = [];
-  for (let t = 4; t < secs - 2; t += 0.1) cands.push({ t, rise: meanDb(t, t + 2) - meanDb(t - 4, t) });
-  cands.sort((p, q) => q.rise - p.rise);
-  const drops: { song_t: number; rise_db: number; on_beat: boolean }[] = [];
-  for (const c of cands) {
-    if (c.rise < 3 || drops.length >= 5) break;
-    if (drops.some((d) => Math.abs(d.song_t - c.t) < 8)) continue;
-    const k = Math.round((c.t - firstBeat) / beatLen);
-    const snapped = firstBeat + k * beatLen;
-    const useBeat = Math.abs(snapped - c.t) < beatLen / 2;
-    drops.push({ song_t: round(useBeat ? snapped : c.t, 2), rise_db: round(c.rise, 1), on_beat: useBeat });
-  }
-  drops.sort((p, q) => q.rise_db - p.rise_db);
+  const result = findDrops(db, flux, fps, m.duration, snap);
   return {
     duration_s: m.duration,
     tempo_bpm: round(bpm, 1),
+    ...(bpm < 90 ? { tempo_note: `This may be half the felt tempo (${round(bpm * 2, 1)} BPM); the beat grid works either way.` } : {}),
     beat_s: round(beatLen, 4),
     first_beat_s: round(firstBeat, 3),
     beat_formula: `beat k is at ${round(firstBeat, 3)} + k * ${round(beatLen, 4)} s`,
-    drops,
+    ...result,
     loudness_db_per_2s: secDb.reduce<number[]>((acc, v, i) => (i % 2 ? acc : [...acc, round((v + (secDb[i + 1] ?? v)) / 2, 1)]), []),
-    note: "drops are where the music gets much louder (a good moment to land the key action). loudness_db_per_2s[i] covers song seconds 2i–2i+2.",
+    note: "loudness_db_per_2s[i] covers song seconds 2i–2i+2.",
+  };
+}
+
+/** A drop must lift the music by at least this much (energy average after vs before). */
+export const DROP_MIN_DB = 6;
+
+/**
+ * Finds real drops: places where the music, already playing, gets much louder (a quiet section or breakdown, then a
+ * loud one). Loudness is averaged as energy, so a brief dip doesn't fake a rise; the song's own start (silence into
+ * music) never counts. Also returns accents: the strongest hits on the beat, which are what a song without drops offers.
+ */
+export function findDrops(db: Float64Array, flux: Float64Array, fps: number, duration: number, snap: (t: number) => { t: number; on_beat: boolean }) {
+  const n = db.length;
+  const pow = Float64Array.from(db, (v) => Math.pow(10, v / 10));
+  const cum = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) cum[i + 1] = cum[i] + pow[i];
+  const level = (a: number, b: number) => {
+    const i0 = Math.max(0, Math.floor(a * fps)), i1 = Math.min(n, Math.floor(b * fps));
+    return i1 > i0 ? 10 * Math.log10((cum[i1] - cum[i0]) / (i1 - i0) + 1e-12) : -120;
+  };
+  // the music has started once the level over half a second comes within 35 dB of the song's loudest part
+  let peak = -120;
+  for (let t = 0; t + 0.5 <= n / fps; t += 0.25) peak = Math.max(peak, level(t, t + 0.5));
+  let musicStart = 0;
+  while (musicStart + 0.5 <= n / fps && level(musicStart, musicStart + 0.5) < peak - 35) musicStart += 0.05;
+  musicStart = round(musicStart, 2);
+
+  const BEFORE = 3, AFTER = 1.5;
+  const cands: { t: number; rise: number }[] = [];
+  for (let t = musicStart + BEFORE + 0.5; t < n / fps - AFTER; t += 0.05) cands.push({ t, rise: level(t, t + AFTER) - level(t - BEFORE, t - 0.1) });
+  const drops: { song_t: number; rise_db: number; on_beat: boolean }[] = [];
+  for (const c of [...cands].sort((p, q) => q.rise - p.rise)) {
+    if (c.rise < DROP_MIN_DB || drops.length >= 5) break;
+    if (drops.some((d) => Math.abs(d.song_t - c.t) < 8)) continue;
+    // The coarse windows only locate the rise. A drop often comes in two steps (a riser, then the full hit), and the
+    // moment to land on is the full hit: the first point where the music reaches the loud level that follows.
+    const plateau = level(c.t + 0.75, c.t + AFTER + 1);
+    let best = c.t;
+    for (let tau = Math.max(musicStart + 0.6, c.t - 0.5); tau <= c.t + AFTER && tau < n / fps - 0.2; tau += 1 / fps)
+      if (level(tau, tau + 0.1) >= plateau - 1.5) { best = tau; break; }
+    const s = snap(best);
+    drops.push({ song_t: round(s.t, 2), rise_db: round(c.rise, 1), on_beat: s.on_beat });
+  }
+  drops.sort((p, q) => q.rise_db - p.rise_db);
+
+  // accents: local maxima of the onset strength, at least 6 s apart, away from the very start and end
+  const w = Math.round(0.3 * fps);
+  const peaks: { i: number; v: number }[] = [];
+  for (let i = Math.ceil((musicStart + 1) * fps); i < n - 2 * fps; i++) {
+    let max = true;
+    for (let j = Math.max(0, i - w); j <= Math.min(n - 1, i + w) && max; j++) if (flux[j] > flux[i]) max = false;
+    if (max && flux[i] > 2) peaks.push({ i, v: flux[i] });
+  }
+  const accents: { song_t: number; strength: number; on_beat: boolean }[] = [];
+  for (const p of peaks.sort((a, b) => b.v - a.v)) {
+    if (accents.length >= 6) break;
+    const s = snap(p.i / fps);
+    if (accents.some((a) => Math.abs(a.song_t - s.t) < 6)) continue;
+    accents.push({ song_t: round(s.t, 2), strength: round(p.v, 1), on_beat: s.on_beat });
+  }
+
+  // how even the loudness is once the music is playing: the spread of 1-second levels (10th to 90th percentile)
+  const secs: number[] = [];
+  for (let t = musicStart; t + 1 <= n / fps - 1; t += 1) secs.push(level(t, t + 1));
+  secs.sort((a, b) => a - b);
+  const spread = secs.length ? round(secs[Math.floor(secs.length * 0.9)] - secs[Math.floor(secs.length * 0.1)], 1) : 0;
+
+  const has_drop = drops.length > 0;
+  const verdict = has_drop
+    ? `This song has ${drops.length === 1 ? "a clear drop" : `${drops.length} clear drops`}; the biggest is at song ${drops[0].song_t}s, where the music gets ${drops[0].rise_db} dB louder. Land the key moment on it with set_music align {song_t, at}.`
+    : `This song has no drop: once it starts (at ${musicStart}s) it stays about equally loud to the end (1-second levels vary by only ${spread} dB). Landing the key moment on it gives a hit in time with the beat, but no lift in energy. Tell the user before editing and let them choose: keep this song and land the moment on one of its accents (the strongest hits), or pick a song with a quiet build-up or a breakdown followed by a loud section, which is what makes a drop.`;
+  return {
+    has_drop,
+    verdict,
+    music_starts_s: musicStart,
+    loudness_spread_db: spread,
+    drops,
+    accents,
+    drop_rule: `A drop is where the music, already playing, gets at least ${DROP_MIN_DB} dB louder (energy over ${AFTER} s after vs ${BEFORE} s before). The song's own start never counts. Accents are its strongest hits, ranked by strength.`,
   };
 }

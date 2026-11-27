@@ -6,7 +6,7 @@ Share a link to a match, tell the assistant which moment you want ("Bellingham's
 
 reelfoot is an [MCP](https://modelcontextprotocol.io) server. It gives an assistant such as Claude a set of video-editing tools that run on your own computer. The assistant does the creative work: it finds the moment, picks the shots and writes any text. reelfoot does the technical work: downloading, frames, transcripts, music analysis and rendering.
 
-> **Status:** early (v0.1). It works end to end on Windows and is tested there. macOS and Linux should work but haven't been tested yet. Automatic tracking (letting the crop follow the ball) isn't available yet. The assistant sets crops itself by looking at frames.
+> **Status:** early (v0.1). It works end to end on Windows and is tested there. macOS and Linux should work but haven't been tested yet (on macOS, install ffmpeg with Homebrew first). Automatic tracking (letting the crop follow the ball) isn't available yet. The assistant sets crops itself by looking at frames.
 
 ---
 
@@ -34,7 +34,9 @@ What it can do:
 
 ## Install
 
-You need **Node.js 20 or newer** ([download](https://nodejs.org)). Everything else downloads automatically the first time it's needed: ffmpeg, yt-dlp and the speech-to-text model. The font is included.
+You need **Node.js 20 or newer** ([download](https://nodejs.org)). Everything else downloads automatically the first time it's needed: ffmpeg, yt-dlp and the speech-to-text model. The fonts are included.
+
+**On macOS**, also install ffmpeg with [Homebrew](https://brew.sh): `brew install ffmpeg`. reelfoot only downloads ffmpeg builds with published checksums, and there is no such build for macOS. It finds Homebrew's copy even when the assistant app is started from the Dock.
 
 ### From source (for now)
 
@@ -147,6 +149,7 @@ npm run test:unit        # seconds: pure logic, no media needed
 npm run test:regression  # ~2 min: one scripted check per known bug, over the MCP protocol (needs your own test video and song)
 npm run test:e2e         # ~2 min: rebuilds a sample reel through the MCP protocol (same media)
 npm run test:smoke       # ~3 min: a brand-new install (downloads ffmpeg and yt-dlp, a YouTube link, 1:1)
+npm run test:scenarios   # ~5 min: replays three saved real edits, each with its own match video and song (needs that media locally)
 ```
 
 The test video and song aren't in the repo. Point `REELFOOT_TEST_VIDEO` and `REELFOOT_TEST_SONG` at your own files, or put `highlights.mp4` and `song.mp3` next to the repo folder. None of these tests use an AI model, so they cost nothing to run.
@@ -159,7 +162,7 @@ See [AGENTS.md](AGENTS.md) for the code layout and conventions.
 
 reelfoot is released under the [MIT licence](LICENSE). It uses:
 
-- **[FFmpeg](https://ffmpeg.org)**, downloaded on first use. The Windows and Linux builds come from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) under the GPL; their source is linked from there.
+- **[FFmpeg](https://ffmpeg.org)**, downloaded on first use on Windows and Linux (on macOS you install it with Homebrew). The builds come from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) under the GPL; their source is linked from there.
 - **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** (Unlicense), downloaded on first use.
 - **[Whisper](https://github.com/openai/whisper)** speech models (MIT), run with [transformers.js](https://github.com/huggingface/transformers.js) (Apache-2.0).
 - **[Anton](https://github.com/googlefonts/AntonFont)** font (SIL Open Font License), included in `assets/fonts`.

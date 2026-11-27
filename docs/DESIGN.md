@@ -211,7 +211,7 @@ render(p1, "reel.mp4")                                                    → jo
 
 - **Runtime:** Node/TypeScript. Claude Desktop bundles Node, so a `.mcpb` extension needs nothing else installed. Other clients run it with `npx reelfoot`.
 - **Downloaded on first use** to a per-user cache, with checksums verified and progress reported:
-  - ffmpeg: a ready-built binary for the user's OS.
+  - ffmpeg: a ready-built binary for Windows and Linux, checked against its published checksum. macOS has no build with published checksums, so there the user installs it with Homebrew (`brew install ffmpeg`), and reelfoot also searches Homebrew's folders.
   - yt-dlp: the standalone binary, kept up to date.
   - Speech to text: whisper.cpp plus a model (~75–500 MB).
   - Tracking: a YOLO-nano ONNX model (~6 MB), only when auto-crop is used.

@@ -18,6 +18,10 @@ fs.mkdirSync(OUT, { recursive: true });
 const VIDEO = path.resolve(process.env.REELFOOT_TEST_VIDEO || path.join(ROOT, "..", "highlights.mp4"));
 const SONG = path.resolve(process.env.REELFOOT_TEST_SONG || path.join(ROOT, "..", "song.mp3"));
 const SKIP_TRANSCRIBE = process.argv.includes("--skip-transcribe");
+// The reference song has known tempo and drop times; any other song is checked against what analyze_music measures.
+const REF_SONG = !process.env.REELFOOT_TEST_SONG || path.basename(SONG) === "song.mp3";
+const TAG = REF_SONG ? "" : "_" + path.basename(SONG, path.extname(SONG)).replace(/[^\w-]+/g, "_");
+const GOAL_REEL_T = 9.167; // where the goal lands in this cut (frame-exact)
 for (const f of [VIDEO, SONG]) if (!fs.existsSync(f)) { console.error(`Missing test media: ${f}`); process.exit(2); }
 
 const transport = new StdioClientTransport({
@@ -71,9 +75,22 @@ check(denied.isError && denied.json.error.code === "path_not_allowed", "reading 
 
 // ---- finding the moment ----
 const mus = (await call("analyze_music", { media_id: m.media_id })).json;
-const drop = mus.drops.find((d) => Math.abs(d.song_t - 156.2) < 1.5);
-check(Math.abs(mus.tempo_bpm - 152) < 3 || Math.abs(mus.tempo_bpm - 76) < 2, `tempo ${mus.tempo_bpm} BPM (expected ~152)`);
-check(!!drop, `drop found near 156.2s (drops: ${mus.drops.map((d) => d.song_t).join(", ")})`);
+let drop;
+if (REF_SONG) {
+  drop = mus.drops.find((d) => Math.abs(d.song_t - 156.2) < 1.5);
+  check(Math.abs(mus.tempo_bpm - 152) < 3 || Math.abs(mus.tempo_bpm - 76) < 2, `tempo ${mus.tempo_bpm} BPM (expected ~152)`);
+  check(!!drop, `drop found near 156.2s (drops: ${mus.drops.map((d) => d.song_t).join(", ")})`);
+} else {
+  check(mus.tempo_bpm >= 60 && mus.tempo_bpm <= 200 && mus.beat_s > 0, `tempo ${mus.tempo_bpm} BPM, beat ${mus.beat_s}s (plausible)`);
+  check(typeof mus.has_drop === "boolean" && mus.has_drop === mus.drops.length > 0 && /drop/.test(mus.verdict), `has_drop ${mus.has_drop}: ${mus.verdict}`);
+  check(mus.drops.every((d) => d.rise_db >= 6), `every reported drop is at least 6 dB (${mus.drops.map((d) => `${d.song_t}s +${d.rise_db}`).join(", ") || "none"})`);
+  check(mus.has_drop || mus.accents.length > 0, `a song without drops still offers accents (${mus.accents.map((a) => a.song_t).join(", ")})`);
+  // a drop (or, without one, an accent) that leaves room for the 9 s before the goal and the 20 s after it
+  const marks = mus.has_drop ? mus.drops : mus.accents;
+  drop = marks.find((d) => d.song_t >= GOAL_REEL_T && d.song_t + 20 <= mus.duration_s) ?? marks[0];
+  const k = (drop.song_t - mus.first_beat_s) / mus.beat_s;
+  check(!drop.on_beat || Math.abs(k - Math.round(k)) < 0.01, `chosen drop ${drop.song_t}s ${drop.on_beat ? "sits on the beat grid" : "is off-beat (no beat near it)"}`);
+}
 
 if (!SKIP_TRANSCRIBE) {
   const tr = (await call("transcribe", { media_id: v.media_id, query: "Bellingham", language: "english" })).json;
@@ -105,7 +122,8 @@ await clip({ src_in: "6:53.0", src_out: "6:58.3", layout: "fill", crop: [[0, 720
 
 const goal = { media_id: V, src_t: "6:10.3" };
 const music = (await call("set_music", { project_id: P, media_id: m.media_id, align: { song_t: drop?.song_t ?? 156.2, at: goal } })).json;
-check(Math.abs(music.music.song_at_reel_0 - 147.04) < 1.5, `music starts at song ${music.music.song_at_reel_0}s so the drop hits the goal (baseline: 147.04)`);
+if (REF_SONG) check(Math.abs(music.music.song_at_reel_0 - 147.04) < 1.5, `music starts at song ${music.music.song_at_reel_0}s so the drop hits the goal (baseline: 147.04)`);
+else check(Math.abs(music.music.song_at_reel_0 - (drop.song_t - GOAL_REEL_T)) < 0.02, `music starts at song ${music.music.song_at_reel_0}s so the ${drop.song_t}s drop hits the goal at reel ${GOAL_REEL_T}s`);
 
 const aud = (src_in, src_out, at, gain) => call("add_audio", { project_id: P, media_id: V, src_in, src_out, at, gain });
 await aud("6:29.0", "6:32.8", 0, 1.6);
@@ -134,8 +152,8 @@ check(bad.isError && bad.json.error.code === "not_implemented", "auto crop retur
 
 // ---- preview + render without text ----
 const pv = await call("preview", { project_id: P, every_s: 1 });
-check(!!pv.image, `preview -> ${save(pv.image, "preview_notext.jpg")}`);
-const r1 = (await call("render", { project_id: P, output_path: path.join(OUT, "reelfoot_notext.mp4"), overwrite: true })).json;
+check(!!pv.image, `preview -> ${save(pv.image, `preview_notext${TAG}.jpg`)}`);
+const r1 = (await call("render", { project_id: P, output_path: path.join(OUT, `reelfoot_notext${TAG}.mp4`), overwrite: true })).json;
 check(fs.existsSync(r1.output_path), `render without text -> ${r1.output_path} (${r1.size_mb} MB)`);
 
 // ---- add agent-written text, render again ----
@@ -150,8 +168,8 @@ await txt("Rate it 1-10 below", { media_id: V, src_t: "6:55.4" }, "lower", "cta"
 proj = (await call("get_project", { project_id: P })).json;
 check(proj.texts.length === 7 && proj.texts.every((t) => t.origin === "agent"), "7 agent texts recorded with origin");
 const pv2 = await call("preview", { project_id: P, every_s: 1 });
-check(!!pv2.image, `preview with text -> ${save(pv2.image, "preview_text.jpg")}`);
-const r2 = (await call("render", { project_id: P, output_path: path.join(OUT, "reelfoot_text.mp4"), overwrite: true })).json;
+check(!!pv2.image, `preview with text -> ${save(pv2.image, `preview_text${TAG}.jpg`)}`);
+const r2 = (await call("render", { project_id: P, output_path: path.join(OUT, `reelfoot_text${TAG}.mp4`), overwrite: true })).json;
 check(fs.existsSync(r2.output_path), `render with text -> ${r2.output_path}`);
 
 // ---- verify outputs with ffmpeg ----
